@@ -1,0 +1,192 @@
+{
+  "Comment": "Healthcare RCM Medallion Pipeline Orchestration",
+  "StartAt": "ParallelIngestion",
+  "States": {
+    "ParallelIngestion": {
+      "Type": "Parallel",
+      "Next": "BronzeToSilverTransform",
+      "Branches": [
+        {
+          "StartAt": "IngestPatientsDB",
+          "States": {
+            "IngestPatientsDB": {
+              "Type": "Task",
+              "Resource": "arn:aws:states:::lambda:invoke",
+              "Parameters": {
+                "FunctionName": "${IngestionLambdaArn}",
+                "Payload": {
+                  "source_type": "DB",
+                  "entity_name": "patients"
+                }
+              },
+              "Retry": [
+                {
+                  "ErrorEquals": [
+                    "Lambda.ServiceException",
+                    "Lambda.AWSLambdaException",
+                    "Lambda.SdkClientException"
+                  ],
+                  "IntervalSeconds": 2,
+                  "MaxAttempts": 3,
+                  "BackoffRate": 2
+                }
+              ],
+              "Catch": [
+                {
+                  "ErrorEquals": ["States.ALL"],
+                  "Next": "FailState"
+                }
+              ],
+              "End": true
+            }
+          }
+        },
+        {
+          "StartAt": "IngestClaimsAPI",
+          "States": {
+            "IngestClaimsAPI": {
+              "Type": "Task",
+              "Resource": "arn:aws:states:::lambda:invoke",
+              "Parameters": {
+                "FunctionName": "${IngestionLambdaArn}",
+                "Payload": {
+                  "source_type": "API",
+                  "entity_name": "claims"
+                }
+              },
+              "Retry": [
+                {
+                  "ErrorEquals": [
+                    "Lambda.ServiceException",
+                    "Lambda.AWSLambdaException",
+                    "Lambda.SdkClientException"
+                  ],
+                  "IntervalSeconds": 2,
+                  "MaxAttempts": 3,
+                  "BackoffRate": 2
+                }
+              ],
+              "Catch": [
+                {
+                  "ErrorEquals": ["States.ALL"],
+                  "Next": "FailState"
+                }
+              ],
+              "End": true
+            }
+          }
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "Next": "FailState"
+        }
+      ]
+    },
+    "BronzeToSilverTransform": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::eks:runJob.sync",
+      "Parameters": {
+        "ClusterName": "${EksClusterName}",
+        "CertificateAuthority": "${EksCertificateAuthority}",
+        "Endpoint": "${EksEndpoint}",
+        "LogOptions": {
+          "RetrieveLogs": true
+        },
+        "Job": {
+          "apiVersion": "batch/v1",
+          "kind": "Job",
+          "metadata": {
+            "name": "bronze-to-silver-job"
+          },
+          "spec": {
+            "template": {
+              "spec": {
+                "containers": [
+                  {
+                    "name": "spark-job",
+                    "image": "${SparkImageUrl}",
+                    "command": ["/opt/spark/bin/spark-submit", "/app/silver_transform.py", "--bronze_bucket", "${BronzeBucketUri}", "--silver_bucket", "${SilverBucketUri}", "--entity", "patients"]
+                  }
+                ],
+                "restartPolicy": "Never"
+              }
+            }
+          }
+        }
+      },
+      "Retry": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "IntervalSeconds": 60,
+          "MaxAttempts": 2,
+          "BackoffRate": 1.5
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "Next": "FailState"
+        }
+      ],
+      "Next": "SilverToGoldTransform"
+    },
+    "SilverToGoldTransform": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::eks:runJob.sync",
+      "Parameters": {
+        "ClusterName": "${EksClusterName}",
+        "CertificateAuthority": "${EksCertificateAuthority}",
+        "Endpoint": "${EksEndpoint}",
+        "LogOptions": {
+          "RetrieveLogs": true
+        },
+        "Job": {
+          "apiVersion": "batch/v1",
+          "kind": "Job",
+          "metadata": {
+            "name": "silver-to-gold-job"
+          },
+          "spec": {
+            "template": {
+              "spec": {
+                "containers": [
+                  {
+                    "name": "spark-job",
+                    "image": "${SparkImageUrl}",
+                    "command": ["/opt/spark/bin/spark-submit", "/app/gold_transform.py", "--silver_bucket", "${SilverBucketUri}", "--gold_bucket", "${GoldBucketUri}"]
+                  }
+                ],
+                "restartPolicy": "Never"
+              }
+            }
+          }
+        }
+      },
+      "Retry": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "IntervalSeconds": 60,
+          "MaxAttempts": 2,
+          "BackoffRate": 1.5
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "Next": "FailState"
+        }
+      ],
+      "Next": "SuccessState"
+    },
+    "SuccessState": {
+      "Type": "Succeed"
+    },
+    "FailState": {
+      "Type": "Fail",
+      "Cause": "Pipeline failed during execution",
+      "Error": "PipelineError"
+    }
+  }
+}

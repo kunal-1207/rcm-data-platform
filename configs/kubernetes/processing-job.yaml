@@ -1,0 +1,31 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: spark-silver-transform-job
+spec:
+  backoffLimit: 3 # Retries before failing
+  template:
+    metadata:
+      labels:
+        app: spark-transform
+    spec:
+      serviceAccountName: rcm-spark-sa
+      restartPolicy: OnFailure
+      containers:
+      - name: spark-worker
+        image: <IMAGE_URL>
+        imagePullPolicy: Always
+        command: ["/opt/spark/bin/spark-submit"]
+        args: [
+          "/app/silver_transform.py", 
+          "--bronze_bucket", "s3://rcm-platform-bronze-dev", 
+          "--silver_bucket", "s3://rcm-platform-silver-dev",
+          "--entity", "patients"
+        ]
+        resources:
+          requests:
+            memory: "2Gi"
+            cpu: "1000m"
+          limits:
+            memory: "4Gi"
+            cpu: "2000m"

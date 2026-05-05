@@ -1,0 +1,105 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ingestion-config
+data:
+  BRONZE_BUCKET: "rcm-platform-bronze-dev"
+  DB_HOST: "rcm-platform-db-dev.xyz.us-east-1.rds.amazonaws.com"
+  DB_NAME: "rcm_db"
+
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: ingestion-secret
+type: Opaque
+data:
+  # Base64 encoded 'rcm_user' and 'rcm_password'
+  DB_USER: cmNtX3VzZXI=
+  DB_PASSWORD: cmNtX3Bhc3N3b3Jk
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ingestion-deployment
+  labels:
+    app: ingestion
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: ingestion
+  strategy:
+    type: RollingUpdate
+  template:
+    metadata:
+      labels:
+        app: ingestion
+    spec:
+      serviceAccountName: rcm-spark-sa # Ties to AWS IRSA role
+      restartPolicy: Always
+      containers:
+      - name: ingestion-api
+        image: <IMAGE_URL> # Injected by CI/CD
+        imagePullPolicy: Always
+        command: ["python", "/app/lambda_function.py"] # Repurposed to run as a continuous poll/server in container mode
+        envFrom:
+        - configMapRef:
+            name: ingestion-config
+        - secretRef:
+            name: ingestion-secret
+        resources:
+          requests:
+            memory: "256Mi"
+            cpu: "250m"
+          limits:
+            memory: "512Mi"
+            cpu: "500m"
+        # Self-Healing: Liveness and Readiness Probes
+        livenessProbe:
+          httpGet:
+            path: /health # Assuming we wrap the lambda with a simple Flask/FastAPI wrapper
+            port: 8080
+          initialDelaySeconds: 15
+          periodSeconds: 20
+          failureThreshold: 3 # Will restart pod automatically if this fails 3 times
+        readinessProbe:
+          httpGet:
+            path: /ready
+            port: 8080
+          initialDelaySeconds: 5
+          periodSeconds: 10
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ingestion-service
+spec:
+  selector:
+    app: ingestion
+  ports:
+    - protocol: TCP
+      port: 80
+      targetPort: 8080
+  type: ClusterIP
+
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: ingestion-hpa
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: ingestion-deployment
+  minReplicas: 2
+  maxReplicas: 10
+  metrics:
+  - type: Resource
+    resource:
+      name: cpu
+      target:
+        type: Utilization
+        averageUtilization: 70

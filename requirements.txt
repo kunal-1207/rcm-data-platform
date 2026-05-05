@@ -1,0 +1,10 @@
+boto3
+pyspark
+pandas
+requests
+pytest
+
+python-dotenv
+faker
+psycopg2-binary
+sqlalchemy
